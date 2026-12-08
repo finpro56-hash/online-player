@@ -1,0 +1,6 @@
+{
+  "name": "UniPlay",
+  "description": "Installable local PWA video player with automatic file recognition and playback resume.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

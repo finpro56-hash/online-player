@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  AudioLines,
   Captions,
   Film,
   FolderOpen,
+  Loader2,
   Maximize,
   Pause,
   PictureInPicture2,
@@ -12,13 +14,19 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { type ContainerAudioTrackInfo } from '../utils/containerAudio';
+import {
+  type EmbeddedAudioTrackInfo,
+  type EmbeddedSubtitleTrackInfo,
+  type ExternalAudioTrack,
+  type ExternalSubtitleTrack,
+} from '../utils/mediaTracks';
 import { formatBytes, formatTime, type VideoRecord } from '../utils/videoPersistence';
+import { TrackMenu, type TrackMenuItem } from './TrackMenu';
 
 interface VideoStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   videoUrl: string | null;
-  subtitleUrl: string | null;
-  subtitleName: string | null;
   currentRecord: VideoRecord | null;
   hasDirectHandle: boolean;
   isPlaying: boolean;
@@ -29,8 +37,22 @@ interface VideoStageProps {
   playbackRate: number;
   toastMessage: string | null;
   errorMessage: string | null;
+  embeddedAudioTracks: EmbeddedAudioTrackInfo[];
+  containerAudioTracks: ContainerAudioTrackInfo[];
+  externalAudioTracks: ExternalAudioTrack[];
+  activeAudioId: string;
+  extractingAudioId: string | null;
+  extractProgress: number;
+  embeddedSubtitles: EmbeddedSubtitleTrackInfo[];
+  externalSubtitles: ExternalSubtitleTrack[];
+  activeSubtitleId: string;
   onPickVideo: () => void;
-  onPickSubtitle: () => void;
+  onAddAudioFiles: () => void;
+  onSelectAudioTrack: (id: string) => void;
+  onRemoveExternalAudio: (id: string) => void;
+  onAddSubtitleFiles: () => void;
+  onSelectSubtitleTrack: (id: string) => void;
+  onRemoveExternalSubtitle: (id: string) => void;
   onDropItem: (dataTransfer: DataTransfer) => void;
   onTogglePlay: () => void;
   onSkip: (deltaSeconds: number) => void;
@@ -42,6 +64,7 @@ interface VideoStageProps {
   onToggleFullscreen: () => void;
   onLoadedMetadata: () => void;
   onTimeUpdate: () => void;
+  onSeeked: () => void;
   onPlayStateChange: (playing: boolean) => void;
   onEnded: () => void;
   onVideoError: () => void;
@@ -53,8 +76,6 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5];
 export const VideoStage: React.FC<VideoStageProps> = ({
   videoRef,
   videoUrl,
-  subtitleUrl,
-  subtitleName,
   currentRecord,
   hasDirectHandle,
   isPlaying,
@@ -65,8 +86,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   playbackRate,
   toastMessage,
   errorMessage,
+  embeddedAudioTracks,
+  containerAudioTracks,
+  externalAudioTracks,
+  activeAudioId,
+  extractingAudioId,
+  extractProgress,
+  embeddedSubtitles,
+  externalSubtitles,
+  activeSubtitleId,
   onPickVideo,
-  onPickSubtitle,
+  onAddAudioFiles,
+  onSelectAudioTrack,
+  onRemoveExternalAudio,
+  onAddSubtitleFiles,
+  onSelectSubtitleTrack,
+  onRemoveExternalSubtitle,
   onDropItem,
   onTogglePlay,
   onSkip,
@@ -78,6 +113,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onToggleFullscreen,
   onLoadedMetadata,
   onTimeUpdate,
+  onSeeked,
   onPlayStateChange,
   onEnded,
   onVideoError,
@@ -100,6 +136,97 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setIsDragOver(false);
     onDropItem(e.dataTransfer);
   };
+
+  const audioMenuItems = useMemo<TrackMenuItem[]>(() => {
+    let builtIn: TrackMenuItem[];
+    if (embeddedAudioTracks.length > 1) {
+      builtIn = embeddedAudioTracks.map((t) => ({
+        id: `embedded:${t.id}`,
+        label: t.label,
+        meta: 'Embedded audio',
+      }));
+    } else if (containerAudioTracks.length > 0) {
+      builtIn = containerAudioTracks.map((t) => {
+        const id = `container:${t.trackNumber}`;
+        const isExtracting = extractingAudioId === id;
+        const pct = Math.round(extractProgress * 100);
+        return {
+          id,
+          label: t.label,
+          meta: isExtracting
+            ? `Preparing track (${pct}%)`
+            : t.meta,
+          loading: isExtracting,
+        };
+      });
+    } else if (embeddedAudioTracks.length === 1) {
+      builtIn = embeddedAudioTracks.map((t) => ({
+        id: `embedded:${t.id}`,
+        label: t.label,
+        meta: 'Embedded audio',
+      }));
+    } else {
+      builtIn = [
+        {
+          id: 'default',
+          label: 'Original Video Audio',
+          meta: 'Built-in stream',
+        },
+      ];
+    }
+
+    const externals: TrackMenuItem[] = externalAudioTracks.map((t) => ({
+      id: t.id,
+      label: t.label,
+      meta: `${formatBytes(t.size)} · External audio`,
+      removable: true,
+    }));
+
+    return [...builtIn, ...externals];
+  }, [
+    containerAudioTracks,
+    embeddedAudioTracks,
+    externalAudioTracks,
+    extractProgress,
+    extractingAudioId,
+  ]);
+
+  const subtitleMenuItems = useMemo<TrackMenuItem[]>(() => {
+    const offItem: TrackMenuItem = {
+      id: 'off',
+      label: 'Off',
+      meta: 'Hide subtitles',
+    };
+
+    const embedded: TrackMenuItem[] = embeddedSubtitles.map((t) => ({
+      id: `embedded:${t.index}`,
+      label: t.label,
+      meta: 'Embedded subtitle',
+    }));
+
+    const externals: TrackMenuItem[] = externalSubtitles.map((t) => ({
+      id: t.id,
+      label: t.label,
+      meta: `External · ${t.lang.toUpperCase()}`,
+      removable: true,
+    }));
+
+    return [offItem, ...embedded, ...externals];
+  }, [embeddedSubtitles, externalSubtitles]);
+
+  const activeAudioLabel = useMemo(() => {
+    const found = audioMenuItems.find((item) => item.id === activeAudioId);
+    return found?.label ?? 'Original Video Audio';
+  }, [activeAudioId, audioMenuItems]);
+
+  const activeSubtitleLabel = useMemo(() => {
+    if (activeSubtitleId === 'off') return null;
+    const found = subtitleMenuItems.find((item) => item.id === activeSubtitleId);
+    return found?.label ?? null;
+  }, [activeSubtitleId, subtitleMenuItems]);
+
+  const totalAudioCount = audioMenuItems.length;
+  const totalSubtitleCount = subtitleMenuItems.length - 1;
 
   const seekMax = duration > 0 ? duration : 100;
   const seekPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
@@ -127,22 +254,23 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           preload="metadata"
           onLoadedMetadata={onLoadedMetadata}
           onTimeUpdate={onTimeUpdate}
+          onSeeked={onSeeked}
           onPlay={() => onPlayStateChange(true)}
           onPause={() => onPlayStateChange(false)}
           onEnded={onEnded}
           onError={onVideoError}
           className={`h-full w-full bg-black object-contain ${videoUrl ? 'block' : 'hidden'}`}
         >
-          {subtitleUrl && (
+          {externalSubtitles.map((sub) => (
             <track
-              key={subtitleUrl}
+              key={sub.id}
+              data-track-id={sub.id}
               kind="subtitles"
-              label={subtitleName || 'Subtitles'}
-              srcLang="en"
-              src={subtitleUrl}
-              default
+              label={sub.label}
+              srcLang={sub.lang}
+              src={sub.url}
             />
-          )}
+          ))}
         </video>
 
         {/* Empty State */}
@@ -155,7 +283,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               Play any local video, right where you left off
             </h1>
             <p className="mt-2.5 max-w-md text-sm leading-relaxed text-[#949EAE]">
-              Files play directly on your device with zero uploads. File handles and timestamps stay saved locally.
+              Select a video alongside multiple audio tracks and subtitle files. Everything plays locally with zero uploads.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <button
@@ -168,7 +296,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </button>
             </div>
             <p className="mt-4 text-xs text-[#707A8B]">
-              Supports MP4, WebM, MOV, OGG, and browser-supported MKV · Drop a video file anywhere
+              Supports MP4, WebM, MOV, MKV, multi-audio (.mp3/.m4a/.ogg), & .srt/.vtt subtitles
             </p>
           </div>
         )}
@@ -177,7 +305,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         {isDragOver && videoUrl && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D12]/80 backdrop-blur-xs">
             <div className="rounded-xl border border-[#3B82F6] bg-[#13161E] px-6 py-4 text-sm font-medium text-[#F3F5F9]">
-              Drop video or subtitle (.vtt / .srt) to load
+              Drop video, audio tracks, or subtitle files (.vtt / .srt)
             </div>
           </div>
         )}
@@ -244,19 +372,27 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             <p className="truncate text-sm font-semibold text-[#F3F5F9]" title={currentRecord?.name || 'No video loaded'}>
               {currentRecord ? currentRecord.name : 'No video loaded'}
             </p>
-            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#949EAE] tabular-nums">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[#949EAE] tabular-nums">
               {currentRecord ? (
                 <>
                   <span>{formatBytes(currentRecord.size)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{hasDirectHandle ? 'Direct Disk Link' : 'Fingerprint Match'}</span>
-                  {subtitleName && (
-                    <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span aria-hidden="true">·</span>
+                    <span>{hasDirectHandle ? 'Direct Disk Link' : 'Fingerprint Match'}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate max-w-[170px]" title={activeAudioLabel}>
+                      Audio: {activeAudioLabel}
+                    </span>
+                  </span>
+                  {activeSubtitleLabel && (
+                    <span className="inline-flex items-center gap-1.5">
                       <span aria-hidden="true">·</span>
-                      <span className="truncate max-w-[180px]" title={subtitleName}>
-                        Subtitles: {subtitleName}
+                      <span className="truncate max-w-[160px]" title={activeSubtitleLabel}>
+                        Subtitles: {activeSubtitleLabel}
                       </span>
-                    </>
+                    </span>
                   )}
                 </>
               ) : (
@@ -355,18 +491,50 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </select>
             </label>
 
-            {/* Subtitles */}
-            <button
-              type="button"
-              onClick={onPickSubtitle}
+            {/* Multi-Audio Selector */}
+            <TrackMenu
+              testId="audio-tracks-button"
+              buttonLabel={
+                extractingAudioId
+                  ? `Switching (${Math.round(extractProgress * 100)}%)`
+                  : totalAudioCount > 1
+                    ? `Audio (${totalAudioCount})`
+                    : 'Audio'
+              }
+              ariaLabel="Audio tracks"
+              title="Select embedded language or add external audio tracks"
+              loading={Boolean(extractingAudioId)}
+              icon={
+                extractingAudioId ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#60A5FA]" aria-hidden="true" />
+                ) : (
+                  <AudioLines className="h-4 w-4 text-[#60A5FA]" aria-hidden="true" />
+                )
+              }
+              items={audioMenuItems}
+              activeId={activeAudioId}
               disabled={!videoUrl}
-              aria-label="Load subtitles (.vtt or .srt)"
-              title="Load .vtt or .srt subtitle file"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#252A38] bg-[#1A1E29] px-3 py-2 text-xs font-medium text-[#F3F5F9] transition-colors hover:border-[#3B82F6]/60 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[38px]"
-            >
-              <Captions className="h-4 w-4 text-[#60A5FA]" aria-hidden="true" />
-              <span>Subtitles</span>
-            </button>
+              addLabel="Add Audio Track(s)"
+              onSelect={onSelectAudioTrack}
+              onRemove={onRemoveExternalAudio}
+              onAdd={onAddAudioFiles}
+            />
+
+            {/* Multi-Subtitle Selector */}
+            <TrackMenu
+              testId="subtitle-tracks-button"
+              buttonLabel={totalSubtitleCount > 0 ? `Subtitles (${totalSubtitleCount})` : 'Subtitles'}
+              ariaLabel="Subtitle tracks"
+              title="Select or add subtitle files (.vtt / .srt)"
+              icon={<Captions className="h-4 w-4 text-[#60A5FA]" aria-hidden="true" />}
+              items={subtitleMenuItems}
+              activeId={activeSubtitleId}
+              disabled={!videoUrl}
+              addLabel="Add Subtitle(s)"
+              onSelect={onSelectSubtitleTrack}
+              onRemove={onRemoveExternalSubtitle}
+              onAdd={onAddSubtitleFiles}
+            />
 
             {/* PiP */}
             <button
